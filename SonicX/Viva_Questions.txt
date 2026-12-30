@@ -1,0 +1,494 @@
+================================================================================
+SONICX - VIRTUAL PIANO & MUSIC COMPOSER
+UNIVERSITY-LEVEL COAL VIVA QUESTIONS & ANSWERS
+================================================================================
+Source File : SonicX.asm
+Architecture: Intel 8086 (16-bit), COM Format (ORG 100h)
+Video Mode  : VGA Mode 13h (320x200, 256 colors)
+Audio       : PC Speaker via PIT 8253/8254 (Ports 42h, 43h, 61h)
+Input       : Keyboard (INT 16h) & Mouse (INT 33h)
+Timer       : BIOS System Timer (INT 1Ah, 18.2 Hz)
+================================================================================
+
+Q1. Why does SonicX.asm begin with "ORG 100h" and "JMP START", and why does
+    START initialize DS and ES from CS?
+--------------------------------------------------------------------------------
+Answer:
+- SonicX.asm is assembled as a DOS .COM executable. In a .COM program, DOS
+  loads a 256-byte Program Segment Prefix (PSP) at offsets 0000h..00FFh in the
+  code segment, and places the program's machine code and data immediately
+  afterward starting at offset 0100h. "ORG 100h" tells the assembler to compute
+  all label and variable offsets relative to 0100h.
+- Because the macros, constants, and data tables (STR_TITLE, FREQ_TABLE,
+  REC_NOTES, etc.) are placed before START in the same single segment, "JMP
+  START" at offset 0100h skips over the data section so the CPU does not
+  attempt to execute data bytes as instructions.
+- In START:
+      MOV AX, CS
+      MOV DS, AX
+      MOV ES, AX
+  A .COM program uses a single 64 KB segment for code, data, and stack.
+  Explicitly copying CS into DS and ES guarantees that data-segment accesses
+  (such as FREQ_TABLE[BX] or OFFSET STR_TITLE) and string/video operations
+  (when ES is later restored or used) reference the same segment where the
+  code and data reside.
+
+
+Q2. How does SonicX.asm enter and exit VGA Mode 13h, and why is restoring Mode
+    03h important before terminating to DOS?
+--------------------------------------------------------------------------------
+Answer:
+- SetGraphicsMode sets AX = 0013h (AH = 00h Set Video Mode, AL = 13h) and
+  invokes INT 10h, switching the display to VGA Mode 13h (320x200 pixels,
+  256 colors, linear framebuffer at segment 0A000h).
+- Before exiting in EXIT_PROGRAM, the program:
+  1. Calls SpeakerOff so the PC speaker is not left buzzing.
+  2. Hides the mouse cursor (INT 33h, AX = 0002h) if MOUSE_AVAIL == 1.
+  3. Calls INT 10h with AX = 0003h to restore standard 80x25 color text mode
+     (Mode 03h).
+  4. Calls INT 21h with AX = 4C00h to return control cleanly to DOS with exit
+     code 0.
+- If Mode 03h were not restored, the DOS command prompt would remain stuck in
+  320x200 graphics mode with distorted/unreadable text layout.
+
+
+Q3. How is VGA Mode 13h video memory organized, and how does SonicX.asm compute
+    pixel addresses without using the MUL instruction?
+--------------------------------------------------------------------------------
+Answer:
+- VGA Mode 13h is a linear, byte-per-pixel framebuffer starting at segment
+  VGA_SEG = 0A000h. Each pixel (X, Y) where X is in 0..319 and Y is in 0..199
+  is located at byte offset:
+      Offset = Y * 320 + X
+  Total screen size = 320 * 200 = 64,000 bytes.
+- In DrawRectangle and CalcRowOffset, SonicX.asm avoids the slower 8086 MUL
+  instruction by decomposing 320 into powers of two (320 = 256 + 64 = 2^8 + 2^6):
+      MOV AX, DX
+      MOV CL, 8
+      SHL AX, CL        ; AX = Y * 256
+      MOV BX, DX
+      MOV CL, 6
+      SHL BX, CL        ; BX = Y * 64
+      ADD AX, BX        ; AX = Y * 320
+  Then RECT_X1 is added to AX and moved into DI for ES:[DI] addressing.
+- Note that on an original 8086, multi-bit shifts require the shift count in CL
+  (e.g., SHL AX, CL), whereas 1-bit shifts can use an immediate 1 (SHL BX, 1).
+
+
+Q4. Why does DrawBackground use REP STOSW with CX = 32000 instead of REP STOSB
+    with CX = 64000?
+--------------------------------------------------------------------------------
+Answer:
+- In DrawBackground:
+      MOV AX, VGA_SEG
+      MOV ES, AX
+      XOR DI, DI
+      MOV CX, 32000     ; 64000 bytes = 32000 words
+      MOV AX, 0000h     ; Two pixels of color 00h (COL_BLACK)
+      REP STOSW
+- Each word is 2 bytes (2 pixels). Setting AX = 0000h fills both AL and AH
+  with color 00h, so each STOSW writes two pixels at once and advances DI by 2.
+  This halves the number of loop iterations and memory writes compared to
+  REP STOSB (64,000 iterations), making screen clearing faster.
+- By contrast, DrawRectangle uses REP STOSB with AL = RECT_COL because a
+  rectangle's width can be odd or arbitrary, making byte-wise filling simpler.
+
+
+Q5. Explain how SonicX.asm generates sound using the PIT 8253/8254 and PC
+    speaker ports (42h, 43h, and 61h).
+--------------------------------------------------------------------------------
+Answer:
+- The Intel 8253/8254 Programmable Interval Timer (PIT) has a fixed input clock
+  of 1,193,180 Hz (approx. 1.193 MHz). Channel 2 is connected to the PC speaker.
+- In SpeakerOn (input AX = frequency in Hz):
+  1. It computes the 16-bit frequency divisor:
+         Divisor = 1,193,180 / Frequency
+  2. It sends command byte 0B6h to PIT Control Register Port 43h:
+         MOV AL, 0B6h
+         OUT 43h, AL
+     In binary, 0B6h = 10 11 011 0b:
+       - Bits 7..6 (10): Select Counter/Channel 2
+       - Bits 5..4 (11): Read/Write LSB first, then MSB (16-bit load)
+       - Bits 3..1 (011): Mode 3 (Square Wave Generator)
+       - Bit 0 (0): Binary counting mode (not BCD)
+  3. It writes the 16-bit divisor to Channel 2 Data Port 42h, low byte first
+     (OUT 42h, AL), then high byte (MOV AL, AH / OUT 42h, AL).
+  4. It enables the speaker via System Control Port 61h:
+         IN  AL, 61h
+         OR  AL, 03h    ; Set bit 0 (PIT Ch2 gate) and bit 1 (speaker enable)
+         OUT 61h, AL
+- In SpeakerOff, it clears bits 0 and 1 without disturbing bits 2..7:
+      IN  AL, 61h
+      AND AL, 0FCh      ; 11111100b
+      OUT 61h, AL
+
+
+Q6. Why does SpeakerOn use DX:AX for 32-bit division, and what is the purpose
+    of "CMP AX, 20 / JL SO_DONE"?
+--------------------------------------------------------------------------------
+Answer:
+- The PIT base frequency 1,193,180 (001234DCh) exceeds the 16-bit unsigned
+  maximum of 65,535 (0FFFFh), so it cannot fit in AX alone.
+- On the 16-bit 8086 CPU, the unsigned DIV r/m16 instruction divides the
+  32-bit value in DX:AX by a 16-bit operand, placing the 16-bit quotient in AX
+  and the 16-bit remainder in DX. Thus SpeakerOn loads:
+      MOV DX, 0012h
+      MOV AX, 34DCh     ; DX:AX = 001234DCh = 1,193,180
+      DIV BX            ; AX = 1,193,180 / frequency
+- Purpose of "CMP AX, 20 / JL SO_DONE":
+  1. Prevents divide-by-zero (INT 00h) if frequency == 0.
+  2. Prevents divide-overflow (INT 00h): if frequency <= 18 Hz, the quotient
+     1,193,180 / frequency would be >= 66,287, which overflows the 16-bit
+     quotient register AX (> 65,535) and triggers a CPU Divide Error exception.
+  3. 20 Hz is also the lower bound of human hearing.
+
+
+Q7. Why does the PC speaker have no volume control and why is it monophonic
+    (unable to play chords)?
+--------------------------------------------------------------------------------
+Answer:
+- No volume control: The PC speaker is driven by a digital TTL gate on Port 61h
+  (bits 0 and 1) and a binary square wave from PIT Channel 2. There is no DAC
+  (Digital-to-Analog Converter) or programmable amplifier in the PC speaker
+  circuit—the speaker cone is simply pushed fully IN or OUT (ON or OFF).
+  Therefore, software can only toggle it ON/OFF (SOUND_ON in SonicX.asm) and
+  control pitch/duration, not amplitude/volume.
+- Monophonic: There is only a single PIT Channel (Channel 2) wired to a single
+  physical speaker, capable of outputting only one square-wave frequency at a
+  time. Playing multiple simultaneous frequencies (chords) requires either
+  multiple hardware oscillators/channels or rapid time-multiplexed arpeggiation.
+
+
+Q8. Explain the difference between INT 16h AH=00h and AH=01h, and how
+    ReadKeyboardNonBlock uses both.
+--------------------------------------------------------------------------------
+Answer:
+- INT 16h, AH=00h (Blocking Read): Waits indefinitely until a key is present
+  in the BIOS keyboard buffer, then removes it from the buffer and returns
+  AL = ASCII character, AH = scan code.
+- INT 16h, AH=01h (Non-Blocking Check / Peek): Checks the keyboard buffer
+  without waiting. If the buffer is empty, it sets the Zero Flag (ZF = 1) and
+  returns immediately. If a key is waiting, it clears ZF (ZF = 0) and leaves
+  the key in the buffer.
+- In ReadKeyboardNonBlock:
+      MOV AH, 01h
+      INT 16h
+      JZ RKNB_NONE      ; No key pressed -> return AX = 0 immediately
+      MOV AH, 00h
+      INT 16h           ; Key is ready -> consume it from buffer
+      RET
+- If MAIN_LOOP used AH=00h directly, the CPU would block waiting for a keystroke
+  and neither CheckMetronome nor HandleMouse could run in real time. The same
+  non-blocking check is also used inside StartPlayback, PlayComposition, and
+  PlayPreset so the user can abort playback anytime with 'X' or Esc.
+
+
+Q9. How does SonicX.asm handle mouse input via INT 33h, and why is "SHR CX, 1"
+    necessary in VGA Mode 13h?
+--------------------------------------------------------------------------------
+Answer:
+- InitMouse calls INT 33h with AX=0000h to reset/detect the mouse driver. If
+  AX == 0FFFFh, a mouse is present, so MOUSE_AVAIL is set to 1 and AX=0001h
+  displays the cursor.
+- HandleMouse polls INT 33h with AX=0003h, which returns:
+    BX = button status (bit 0 = left button)
+    CX = horizontal coordinate
+    DX = vertical coordinate
+- Why "SHR CX, 1" is required: For historical CGA/EGA compatibility, the DOS
+  INT 33h mouse driver reports horizontal coordinates in a 640-pixel virtual
+  coordinate space (0..639) even when the screen is in 320x200 Mode 13h.
+  Shifting CX right by 1 divides it by 2, mapping 0..639 onto actual screen X
+  coordinates 0..319.
+- Debouncing: MOUSE_PREV_BTN tracks whether the left button was already down on
+  the previous poll so holding the mouse button triggers only one note/click
+  instead of repeating every loop iteration.
+- Cursor flicker/corruption prevention: UpdateScreen, HighlightKey, and
+  RestoreKey call HideMouseCursor (INT 33h AX=0002h) before writing to VGA
+  memory and ShowMouseCursor (INT 33h AX=0001h) afterward.
+
+
+Q10. Why does HandleMouse check black keys before white keys, and why do
+     HighlightKey and RestoreKey call DrawBlackKeys after drawing a white key?
+--------------------------------------------------------------------------------
+Answer:
+- Geometrically, the 8 white keys span Y = 62..131 (width 34px, X1..X1+33),
+  while the 5 black keys span Y = 62..104 (width 20px, X1..X1+19) and sit
+  directly on top of the upper portion of adjacent white keys.
+- Hit-test priority (HandleMouse): Because every black key's bounding box lies
+  inside white keys' bounding boxes, HandleMouse checks DX in 62..104 against
+  BLACK_KEY_X first. Only if no black key is hit does it fall through to
+  HM_CHK_WHITE (DX <= 131). Otherwise, clicking a black key would mistakenly
+  trigger the underlying white key.
+- Visual Z-order (HighlightKey / RestoreKey): When a white key is highlighted
+  (COL_YELLOW) or restored (COL_WHITE), DrawRectangle paints the full white
+  rectangle (Y = 62..131), which overwrites the overlapping parts of adjacent
+  black keys. Calling DrawBlackKeys immediately afterward restores the black
+  keys on top.
+
+
+Q11. How does the metronome use BIOS INT 1Ah to maintain tempo in BPM?
+--------------------------------------------------------------------------------
+Answer:
+- BIOS INT 1Ah, AH=00h reads the system timer tick counter (number of IRQ 0
+  ticks since midnight) into CX:DX (with the lower 16 bits in DX). The PC
+  timer ticks at approximately 18.2065 Hz (18.2 ticks/second).
+- One minute = 60 seconds = 60 * 18.2 = 1092 ticks.
+- In CalcMetronomeInterval:
+      MOV AX, 1092
+      XOR DX, DX
+      MOV BX, MET_BPM   ; 60..180 BPM
+      DIV BX            ; MET_TICK_INT = 1092 / BPM
+  For the default 120 BPM, MET_TICK_INT = 1092 / 120 = 9 ticks (~0.495 s/beat).
+  A guard ensures MET_TICK_INT is at least 1.
+- In CheckMetronome, the program reads DX via INT 1Ah AH=00h and computes:
+      MOV AX, DX
+      SUB AX, MET_LAST_TICK
+      CMP AX, MET_TICK_INT
+      JL  CM_DONE
+  When the elapsed ticks reach MET_TICK_INT, it updates MET_LAST_TICK, toggles
+  MET_BEAT_STATE (flashing the dot via DrawMetBeatDot), and if SOUND_ON == 1,
+  emits a 1000 Hz click for 25 ms.
+
+
+Q12. How does the Delay procedure work, and why does it include a software
+     fallback loop?
+--------------------------------------------------------------------------------
+Answer:
+- Delay takes milliseconds in AX. It converts milliseconds to microseconds by
+  multiplying by 1000:
+      MOV BX, 1000
+      MUL BX            ; DX:AX = AX * 1000 (32-bit microseconds)
+      MOV CX, DX
+      MOV DX, AX
+      MOV AH, 86h
+      INT 15h           ; BIOS Wait function (CX:DX microseconds)
+- INT 15h, AH=86h sets the Carry Flag (CF = 1) if the BIOS/emulator does not
+  support the wait function or if a wait is already in progress.
+- Checking "JNC DLY_DONE" exits cleanly on success; if CF = 1, execution falls
+  through to a nested software loop (200 * 500 iterations of NOP + LOOP) so
+  the program still pauses rather than returning instantaneously.
+
+
+Q13. Explain how stack operations (PUSH/POP) are used in SonicX.asm for
+     register preservation, intermediate values, and number printing.
+--------------------------------------------------------------------------------
+Answer:
+- The stack (SS:SP) is LIFO (Last-In, First-Out).
+- Register preservation: SAVE_REGS pushes AX, BX, CX, DX, SI, DI in order, and
+  RESTORE_REGS pops them in exact reverse order (DI, SI, DX, CX, BX, AX).
+  Violating reverse order would corrupt registers.
+- Intermediate values: In DrawRectangle, CX holds the outer row-loop counter,
+  so PUSH CX / POP CX preserves the row count while CX is reused for the inner
+  REP STOSB column width. In SpeakerOn, PUSH AX / POP AX saves the 16-bit PIT
+  divisor while AL is temporarily overwritten with 0B6h for Port 43h.
+- Number printing (PrintNumber4, PrintNumber3, PrintNumber2): Repeatedly
+  dividing AX by 10 produces digits in reverse order (ones, tens, hundreds,
+  thousands). Pushing each remainder (DX) onto the stack and then popping CX
+  times automatically reverses them into most-significant-digit-first order
+  for printing.
+
+
+Q14. Compare macros and procedures in SonicX.asm. Why are SAVE_REGS and
+     SET_CURSOR macros while DrawRectangle and PlayNote are procedures?
+--------------------------------------------------------------------------------
+Answer:
+- A macro (MACRO ... ENDM) is expanded inline at every invocation during
+  assembly: it has zero CALL/RET overhead and can accept parameters directly
+  (like SET_CURSOR row, col or PRINT_COLOR_STR str_addr, color), but it
+  increases code size if used many times.
+- A procedure (PROC ... ENDP) exists once in memory and is invoked via CALL
+  and terminated with RET, which pushes/pops the return address on the stack.
+- SAVE_REGS and RESTORE_REGS must be macros because if they were procedures,
+  CALLing them would push a return address onto the stack, breaking the
+  stack layout or altering the registers pushed/popped.
+- SET_CURSOR and PRINT_COLOR_STR are short 4-9 instruction convenience
+  wrappers where inline expansion keeps call sites readable.
+- Complex, frequently reused routines (DrawRectangle, PlayNote, SpeakerOn,
+  DisplayNote) are procedures to save memory in the 64 KB COM segment.
+
+
+Q15. What is the 8086 short-jump (-128 to +127 byte) constraint, and how does
+     SonicX.asm work around it in ProcessKey and HandleButtonClick?
+--------------------------------------------------------------------------------
+Answer:
+- On the 8086 CPU, all conditional jump instructions (JE, JNE, JL, JG, JZ,
+  JNZ, etc.) use an 8-bit signed relative displacement, meaning their target
+  label must be within -128 to +127 bytes of the next instruction.
+- Unconditional JMP, however, supports a 16-bit near displacement (-32,768 to
+  +32,767 bytes).
+- In ProcessKey (20+ key comparisons) and HandleButtonClick (8 button cases),
+  the handler labels (like PK_OCT_UP or HBC_EXIT) are farther than 127 bytes
+  from the CMP instructions. SonicX.asm uses the inverted-condition + JMP
+  trampoline pattern:
+      CMP AL, '+'
+      JNE PK_C1         ; Short conditional jump over the 3-byte JMP
+      JMP PK_OCT_UP     ; Near unconditional jump to distant handler
+  PK_C1:
+  HandleMouse uses the same pattern at "JGE HM_IN_KEY_Y / JMP HM_CHK_BTNS".
+
+
+Q16. Identify at least five 8086 addressing modes used in SonicX.asm with
+     concrete examples from the code.
+--------------------------------------------------------------------------------
+Answer:
+1. Immediate Addressing: Operand is a constant encoded in the instruction.
+   Example: MOV AX, 0013h | MOV AL, 0B6h | ADD CUR_DUR, 50
+2. Register Addressing: Both operands are CPU registers.
+   Example: MOV DS, AX | MOV BX, SI | XOR DX, DX
+3. Direct (Memory) Addressing: Effective address is a fixed variable offset.
+   Example: MOV CUR_NOTE, AL | CMP MET_ACTIVE, 1 | INC REC_COUNT
+4. Register Indirect Addressing: Offset is held in BX, SI, DI, or BP.
+   Example: MOV AL, [SI] | MOV CX, [DI] (in PlayPreset) | MOV ES:[DI], AL
+   (with ES segment override in DrawBoxOutline)
+5. Indexed / Based Addressing: Base array offset + index register.
+   Example: MOV AX, FREQ_TABLE[BX] | MOV AL, PIANO_ASCII[SI] |
+   MOV REC_DURS[SI], CX
+
+
+Q17. Why does SonicX.asm use "SHL BX, 1" when accessing FREQ_TABLE, WHITE_KEY_X,
+     BTN_X1, and REC_DURS, but NOT when accessing PIANO_ASCII or REC_NOTES?
+--------------------------------------------------------------------------------
+Answer:
+- PIANO_ASCII, WHITE_NOTE_IDX, BLACK_NOTE_IDX, REC_NOTES, and REC_OCTAVES
+  are declared with DB (Define Byte, 1 byte per element). An element at
+  index i is at byte offset i * 1 = i, so SI or BX can index directly.
+- FREQ_TABLE, WHITE_KEY_X, BLACK_KEY_X, BTN_X1..BTN_Y2, REC_DURS, and
+  COMP_DURS are declared with DW (Define Word, 2 bytes per element). An
+  element at index i is at byte offset i * 2. Shifting the index left by 1
+  (SHL BX, 1 or SHL SI, 1) multiplies by 2 quickly without using MUL.
+- Special case—NOTE_NAMES: Each entry is 3 bytes (e.g., 'C $', 'C#$'), so
+  DisplayNote computes the offset using "MOV BL, 3 / MUL BL" before adding
+  to OFFSET NOTE_NAMES.
+
+
+Q18. How does CalculateFrequency map a note index (0..12) and octave (3..5)
+     into FREQ_TABLE?
+--------------------------------------------------------------------------------
+Answer:
+- FREQ_TABLE stores 3 octaves (MIN_OCTAVE=3, 4, 5) with 13 words per octave
+  (indices 0..12: C through next-octave C), for 39 words total (78 bytes).
+- CalculateFrequency (AL = note 0..12, AH = octave 3..5):
+  1. Saves note index in BL.
+  2. Computes zero-based octave row: SUB AL, MIN_OCTAVE (yields 0, 1, or 2).
+  3. Multiplies by 13: MOV CL, 13 / MUL CL (AL = 0, 13, or 26).
+  4. Adds note index: XOR BH, BH / ADD AX, BX (flat index 0..38).
+  5. Converts to word byte-offset: SHL AX, 1 (0..76).
+  6. Looks up frequency: MOV BX, AX / MOV AX, FREQ_TABLE[BX].
+
+
+Q19. How does SonicX.asm print colored text in VGA Mode 13h, and how does
+     PrintStringColor traverse strings?
+--------------------------------------------------------------------------------
+Answer:
+- Even in graphics Mode 13h, the BIOS provides teletype character output via
+  INT 10h, AH=0Eh:
+    - AL = ASCII character
+    - BH = video page (00h)
+    - BL = foreground pixel color (e.g., COL_NEON_CYAN = 0Bh, COL_YELLOW = 0Eh)
+- SET_CURSOR uses INT 10h, AH=02h (BH=00h, DH=row, DL=col) to position the
+  text cursor on the 40x25 character grid of Mode 13h.
+- PrintStringColor receives SI = offset of a '$'-terminated string and BL =
+  color. It loops using LODSB (which loads DS:[SI] into AL and increments SI),
+  checks CMP AL, '$', and if not equal, prints AL via INT 10h AH=0Eh.
+
+
+Q20. How does IsBlackNote use the Carry Flag (CF) to return a boolean result,
+     and how do HighlightKey/RestoreKey use it?
+--------------------------------------------------------------------------------
+Answer:
+- IsBlackNote takes BL = note index (0..12) and searches BLACK_NOTE_IDX (5
+  bytes) and WHITE_NOTE_IDX (8 bytes).
+- If found in BLACK_NOTE_IDX, it executes STC (Set Carry Flag, CF = 1) with
+  SI = sub-index 0..4 and returns.
+- Otherwise it finds the note in WHITE_NOTE_IDX, executes CLC (Clear Carry
+  Flag, CF = 0) with SI = sub-index 0..7 and returns.
+- HighlightKey and RestoreKey call IsBlackNote and immediately branch with
+  "JC HK_BLACK" / "JC RK_BLACK", cleanly using a 1-bit CPU flag instead of
+  clobbering a general-purpose register, while preserving SI for key geometry.
+
+
+Q21. Compare how PlayPreset accesses preset melodies versus how StartPlayback
+     and PlayComposition access recorded/composed melodies.
+--------------------------------------------------------------------------------
+Answer:
+- StartPlayback and PlayComposition know the exact length in REC_COUNT or
+  COMP_COUNT (up to MAX_NOTES = 64). They use array indexing with SI (0 to
+  count-1): REC_NOTES[SI] (byte), REC_OCTAVES[SI] (byte), and SHL BX, 1
+  with REC_DURS[BX] (word).
+- PlayPreset uses sentinel-terminated, variable-length arrays (PRE1_NOTES,
+  PRE2_NOTES, PRE3_NOTES) ended by 0FFh. It uses pointer-based traversal:
+  SI points to the notes byte array and DI points to the durations word array.
+  Each iteration reads AL = [SI] (stopping if AL == 0FFh) and CX = [DI], then
+  advances with "INC SI" (1 byte) and "ADD DI, 2" (2 bytes).
+
+
+Q22. How does ProcessKey handle uppercase vs. lowercase keyboard input, and
+     what happens when an unrecognized key is pressed?
+--------------------------------------------------------------------------------
+Answer:
+- ReadKeyboardNonBlock returns the ASCII character in AL.
+- First, ProcessKey checks for exit keys: Esc (27), 'q', and 'Q', returning
+  AL = 0FFh to signal MAIN_LOOP to jump to EXIT_PROGRAM.
+- Next, it normalizes uppercase letters 'A'..'Z' to lowercase by checking
+  the range ('A' <= AL <= 'Z') and executing "ADD AL, 32" (since ASCII 'a' -
+  'A' = 97 - 65 = 32).
+- This allows both 'a' and 'A' (or 'r' and 'R') to match PIANO_ASCII and the
+  control-key dispatch table without duplicating every comparison.
+- If the key matches nothing, execution reaches PK_NONE, which executes
+  XOR AL, AL (returning 0, not 0FFh) so MAIN_LOOP continues normally.
+
+
+Q23. Explain how PrintNumber4 suppresses leading zeros and why it saves the
+     color in BP.
+--------------------------------------------------------------------------------
+Answer:
+- PrintNumber4 prints AX (0..9999) right-aligned in 4 characters using BL for
+  color.
+- Because the 16-bit division loop needs BX = 10 ("MOV BX, 10 / DIV BX"), BL
+  would be overwritten. PrintNumber4 therefore saves BX into BP ("MOV BP, BX")
+  before dividing, and restores it before INT 10h AH=0Eh ("MOV BX, BP").
+- For leading-zero suppression, DH acts as a flag initialized to 0:
+  - If CX == 1 (the last/units digit), it forces printing ('0' for value 0).
+  - If DH == 1 (a non-zero digit was already seen), it forces printing.
+  - If AL != 0, it sets DH = 1 and prints the digit.
+  - Otherwise, it prints a space (' ') instead of '0'.
+
+
+Q24. How do Recording Mode and Composer Mode interact in HandleNoteTrigger,
+     and how are their buffers bounded?
+--------------------------------------------------------------------------------
+Answer:
+- Both modes share MAX_NOTES = 64.
+- When a note is triggered (by keyboard or mouse), HandleNoteTrigger calls
+  PlayNote first, then checks COMP_MODE == 1 (calling ComposerAddNote) before
+  checking REC_ACTIVE == 1 (calling RecordAddNote).
+- Thus Composer Mode takes precedence, and ToggleComposer explicitly clears
+  REC_ACTIVE = 0 (while StartRecording clears COMP_MODE = 0) so both modes
+  are mutually exclusive.
+- Both RecordAddNote and ComposerAddNote check "CMP BL, MAX_NOTES / JGE ..."
+  before writing to the 64-element buffers (REC_NOTES, REC_OCTAVES, REC_DURS
+  or COMP_*), preventing buffer overflow. If full, RecordAddNote also turns
+  REC_ACTIVE off.
+
+
+Q25. Describe the complete lifecycle of a single note in SonicX.asm from key
+     press to speaker silence.
+--------------------------------------------------------------------------------
+Answer:
+1. MAIN_LOOP calls ReadKeyboardNonBlock -> INT 16h AH=01h detects key, AH=00h
+   reads ASCII into AL.
+2. ProcessKey normalizes case and matches AL against PIANO_ASCII[SI], setting
+   AL = note index (0..12), AH = CUR_OCTAVE, CX = CUR_DUR, and calls
+   HandleNoteTrigger.
+3. HandleNoteTrigger calls PlayNote.
+4. PlayNote updates CUR_NOTE, calls CalculateFrequency (looks up Hz in
+   FREQ_TABLE -> CUR_FREQ), calls DisplayNote to refresh the HUD, and calls
+   HighlightKey (paints key yellow/purple, hides/restores mouse cursor).
+5. If SOUND_ON == 1, PlayNote passes CUR_FREQ to SpeakerOn, which divides
+   1,193,180 by frequency, writes 0B6h to Port 43h, writes divisor bytes to
+   Port 42h, and sets bits 0..1 of Port 61h.
+6. PlayNote calls Delay with CX ms (INT 15h AH=86h), then calls SpeakerOff
+   (clears bits 0..1 of Port 61h) and RestoreKey to redraw the unpressed key.
+7. Control returns to HandleNoteTrigger, which appends the note to the
+   Composer or Recorder buffer if active, then back to MAIN_LOOP.
+================================================================================

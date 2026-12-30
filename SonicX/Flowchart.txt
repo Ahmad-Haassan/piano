@@ -1,0 +1,466 @@
+================================================================================
+                    SONICX DIGITAL PIANO & MUSIC COMPOSER
+                         PROGRAM & SYSTEM FLOWCHARTS
+================================================================================
+Source File  : SonicX.asm
+Architecture : 8086 (16-bit), COM Format (ORG 100h)
+Video Mode   : VGA Mode 13h (320x200, 256 colors, 0A000h)
+Audio        : PC Speaker via PIT 8253/8254 (Ports 42h, 43h, 61h)
+Input        : Keyboard (INT 16h) & Mouse (INT 33h)
+================================================================================
+
+
+================================================================================
+1. MAIN PROGRAM LOOP (START -> MAIN_LOOP -> EXIT_PROGRAM)
+================================================================================
+
+                            +-----------------------+
+                            |         START         |
+                            |  DS = CS, ES = CS     |
+                            +-----------+-----------+
+                                        |
+                                        v
+                            +-----------------------+
+                            |  CALL SetGraphicsMode |
+                            |  INT 10h, AX = 0013h  |
+                            +-----------+-----------+
+                                        |
+                                        v
+                            +-----------------------+
+                            |    CALL InitMouse     |
+                            |  INT 33h, AX = 0000h  |
+                            |  Set MOUSE_AVAIL=1/0  |
+                            +-----------+-----------+
+                                        |
+                                        v
+                            +-----------------------+
+                            |   CALL UpdateScreen   |
+                            |  HideMouse -> Draw UI |
+                            |  -> ShowMouseCursor   |
+                            +-----------+-----------+
+                                        |
+                                        v
+         +-------------------------------------------------------------+
+         |                          MAIN_LOOP                          |
+         +------------------------------+------------------------------+
+                                        |
+                                        v
+                            +-----------------------+
+                            |   MET_ACTIVE == 1 ?   |
+                            +-----+-----------+-----+
+                              YES |           | NO (SKIP_MET_CHECK)
+                                  v           |
+                    +-------------------+     |
+                    | CALL CheckMetronome     |
+                    +---------+---------+     |
+                              |               |
+                              +-------+-------+
+                                      |
+                                      v
+                            +-----------------------+
+                            |  MOUSE_AVAIL == 1 ?   |
+                            +-----+-----------+-----+
+                              YES |           | NO (SKIP_MOUSE_CHECK)
+                                  v           |
+                    +-------------------+     |
+                    | CALL HandleMouse  |     |
+                    +---------+---------+     |
+                              |               |
+                              v               |
+                    +-------------------+     |
+                    |  AL == 1 (EXIT)?  +-----+---> YES ---+
+                    +---------+---------+     |            |
+                           NO |               |            |
+                              +-------+-------+            |
+                                      |                    |
+                                      v                    |
+                            +-----------------------+      |
+                            | ReadKeyboardNonBlock  |      |
+                            | INT 16h AH=01h / 00h  |      |
+                            +-----------+-----------+      |
+                                        |                  |
+                                        v                  |
+                            +-----------------------+      |
+                            |       AL == 0 ?       |      |
+                            |   (No key pressed)    |      |
+                            +-----+-----------+-----+      |
+                              YES |           | NO         |
+                                  |           v            |
+                                  | +-------------------+  |
+                                  | |  CALL ProcessKey  |  |
+                                  | |  Note/Ctrl/Exit   |  |
+                                  | +---------+---------+  |
+                                  |           |            |
+                                  |           v            |
+                                  | +-------------------+  |
+                                  | |  AL == 0FFh ?     |  |
+                                  | +----+---------+----+  |
+                                  |   NO |         | YES   |
+                                  |      |         +-------+
+                                  +------+                 |
+                                  | (Loop to MAIN_LOOP)    v
+                                                +-----------------------+
+                                                |     EXIT_PROGRAM      |
+                                                | 1. CALL SpeakerOff    |
+                                                | 2. Hide Mouse (0002h) |
+                                                | 3. Text Mode (0003h)  |
+                                                | 4. DOS Exit (4C00h)   |
+                                                +-----------------------+
+
+
+================================================================================
+2. SOUND GENERATION FLOW (PlayNote -> PIT 43h/42h/61h -> RestoreKey)
+================================================================================
+
+    Input: AL = note index (0..12), AH = octave (3..5), CX = duration (ms)
+
+                            +-----------------------+
+                            |       PlayNote        |
+                            |  CUR_NOTE = AL        |
+                            +-----------+-----------+
+                                        |
+                                        v
+                            +-----------------------+
+                            | CALL CalculateFrequency|
+                            | idx = (AH - 3)*13 + AL|
+                            | AX = FREQ_TABLE[idx*2]|
+                            | CUR_FREQ = AX         |
+                            +-----------+-----------+
+                                        |
+                                        v
+                            +-----------------------+
+                            |   CALL DisplayNote    |
+                            |  Update NOTE & FREQ   |
+                            +-----------+-----------+
+                                        |
+                                        v
+                            +-----------------------+
+                            |  CALL HighlightKey    |
+                            | White: Yellow/Purple  |
+                            | Black: Purple/Yellow  |
+                            +-----------+-----------+
+                                        |
+                                        v
+                            +-----------------------+
+                            |    SOUND_ON == 1 ?    |
+                            +-----+-----------+-----+
+                              YES |           | NO (PN_SILENT)
+                                  v           |
+                    +-----------------------+ |
+                    |    CALL SpeakerOn     | |
+                    |  (AX = CUR_FREQ Hz)   | |
+                    | 1. Guard: AX >= 20 Hz | |
+                    | 2. DX:AX = 001234DCh  | |
+                    |    DIV BX (1193180/f) | |
+                    | 3. OUT 43h, 0B6h      | |
+                    |    (Ch2, LSB+MSB, M3) | |
+                    | 4. OUT 42h, AL (LSB)  | |
+                    |    OUT 42h, AH (MSB)  | |
+                    | 5. IN AL, 61h         | |
+                    |    OR AL, 03h         | |
+                    |    OUT 61h, AL        | |
+                    +-----------+-----------+ |
+                                |             |
+                                +------+------+
+                                       |
+                                       v
+                            +-----------------------+
+                            |      CALL Delay       |
+                            |  AX = CX (ms)         |
+                            |  INT 15h AH=86h       |
+                            |  (CX:DX = AX * 1000us)|
+                            |  Fallback: NOP loop   |
+                            +-----------+-----------+
+                                        |
+                                        v
+                            +-----------------------+
+                            |    CALL SpeakerOff    |
+                            |  IN  AL, 61h          |
+                            |  AND AL, 0FCh         |
+                            |  OUT 61h, AL          |
+                            +-----------+-----------+
+                                        |
+                                        v
+                            +-----------------------+
+                            |    CALL RestoreKey    |
+                            |  Redraw normal colors |
+                            +-----------+-----------+
+                                        |
+                                        v
+                                     [ RET ]
+
+
+================================================================================
+3. MOUSE HIT-DETECTION FLOW (INT 33h -> SHR CX, 1 -> Priority Hit Testing)
+================================================================================
+
+                            +-----------------------+
+                            |      HandleMouse      |
+                            |  INT 33h, AX = 0003h  |
+                            |  BX=Btns, CX=X, DX=Y  |
+                            +-----------+-----------+
+                                        |
+                                        v
+                            +-----------------------+
+                            | TEST BX, 0001h (Left) |
+                            +-----+-----------+-----+
+                              = 0 |           | != 0 (HM_PRESSED)
+                                  v           v
+                    +-----------------+  +-------------------+
+                    | MOUSE_PREV_BTN=0|  | MOUSE_PREV_BTN==1?|
+                    | Return AL = 0   |  +----+---------+----+
+                    +-----------------+   YES |         | NO (HM_NEW_CLICK)
+                                              v         v
+                                        +----------+ +-------------------+
+                                        |Return AL=0 | MOUSE_PREV_BTN = 1|
+                                        +----------+ | SHR CX, 1         |
+                                                     | (0..639 -> 0..319)|
+                                                     +---------+---------+
+                                                               |
+                                                               v
+                                                     +-------------------+
+                                                     |    DX >= 62 ?     |
+                                                     +----+---------+----+
+                                                       NO |         | YES
+                                                          |         v
+                                                          | +---------------+
+                                                          | |  DX <= 104 ?  |
+                                                          | +---+-------+---+
+                                                          | YES |       | NO
+                                                          |     v       |
+                        +---------------------------------+-----+--+    |
+                        | 1. BLACK KEYS LOOP (SI = 0..4)           |    |
+                        |    BLACK_KEY_X[SI] <= CX <= +19 ?        |    |
+                        |    HIT -> HandleNoteTrigger(note,oct,dur)|    |
+                        |           Return AL = 0                  |    |
+                        +-------------------+----------------------+    |
+                                            | (No black key hit)        |
+                                            +<--------------------------+
+                                            |
+                                            v
+                                  +-------------------+
+                                  |  HM_CHK_WHITE     |
+                                  |    DX <= 131 ?    |
+                                  +----+---------+----+
+                                    NO |         | YES
+                                       |         v
+                        +--------------+---------------------------+
+                        | 2. WHITE KEYS LOOP (SI = 0..7)           |
+                        |    WHITE_KEY_X[SI] <= CX <= +33 ?        |
+                        |    HIT -> HandleNoteTrigger(note,oct,dur)|
+                        |           Return AL = 0                  |
+                        +-------------------+----------------------+
+                                            | (No white key hit)
+                                            +<--------------------------+
+                                            |
+                                            v
+                        +------------------------------------------+
+                        | 3. HM_CHK_BTNS: 8 CONTROL BUTTONS (0..7) |
+                        |    BTN_X1[SI] <= CX <= BTN_X2[SI] AND    |
+                        |    BTN_Y1[SI] <= DX <= BTN_Y2[SI] ?      |
+                        +-------------------+----------------------+
+                                       YES  |         | NO (HM_NO_ACT)
+                                            v         v
+                        +-----------------------+  +------------+
+                        | CALL HandleButtonClick|  |Return AL=0 |
+                        |  0:REC   4:METRO      |  +------------+
+                        |  1:STOP  5:PRSET      |
+                        |  2:PLAY  6:RESET      |
+                        |  3:COMP  7:EXIT(AL=1) |
+                        +-----------------------+
+
+
+================================================================================
+4. RECORDING, PLAYBACK & COMPOSER FLOW
+================================================================================
+
+  [A] NOTE CAPTURE ROUTING (HandleNoteTrigger)
+  --------------------------------------------
+      (Triggered by Piano Key A-K/W-U or Mouse Click on Key)
+
+                    +---------------------------+
+                    |     HandleNoteTrigger     |
+                    |  AL=note, AH=oct, CX=dur  |
+                    +-------------+-------------+
+                                  |
+                                  v
+                    +---------------------------+
+                    |       CALL PlayNote       |
+                    +-------------+-------------+
+                                  |
+                                  v
+                    +---------------------------+
+                    |     COMP_MODE == 1 ?      |
+                    +------+-------------+------+
+                       YES |             | NO (HNT_CHK_REC)
+                           v             v
+            +-------------------+   +-------------------+
+            | ComposerAddNote   |   |  REC_ACTIVE == 1? |
+            | If COMP_COUNT<64: |   +----+---------+----+
+            |  Store COMP_*[BX] |    YES |         | NO
+            |  INC COMP_COUNT   |        v         |
+            |  Update Status    | +--------------+ |
+            +-------------------+ | RecordAddNote| |
+                                  | If REC_CNT<64| |
+                                  |  Store REC_* | |
+                                  |  INC REC_CNT | |
+                                  | Else:        | |
+                                  |  REC_ACTIVE=0| |
+                                  +--------------+ |
+                                         |         |
+                                         +----+----+
+                                              |
+                                              v
+                                           [ RET ]
+
+
+  [B] RECORDING & COMPOSER CONTROL ACTIONS
+  ----------------------------------------
+    * StartRecording ('r' or REC btn):
+        COMP_MODE = 0 -> REC_ACTIVE = 1 -> REC_COUNT = 0 -> DisplayRecPlayStatus
+    * ToggleComposer ('c' or COMP btn):
+        REC_ACTIVE = 0 -> XOR COMP_MODE, 1 -> DisplayRecPlayStatus
+    * Composer Editing (when COMP_MODE == 1):
+        - Backspace (AL=8) : ComposerRemoveLast (DEC COMP_COUNT if > 0)
+        - 'z'              : ComposerClear (COMP_COUNT = 0)
+        - Enter (AL=13)    : PlayComposition
+    * StopAll ('x' or STOP btn):
+        REC_ACTIVE = 0 -> PLAY_ACTIVE = 0 -> MET_ACTIVE = 0 -> SpeakerOff
+
+
+  [C] PLAYBACK FLOW (StartPlayback / PlayComposition)
+  ---------------------------------------------------
+    ('p' / PLAY btn -> StartPlayback; if COMP_MODE == 1, calls PlayComposition)
+
+                    +---------------------------+
+                    |  StartPlayback /          |
+                    |  PlayComposition          |
+                    +-------------+-------------+
+                                  |
+                                  v
+                    +---------------------------+
+                    | Count (REC or COMP) == 0? |
+                    +------+-------------+------+
+                       YES |             | NO
+                           v             v
+            +-------------------+   +---------------------------+
+            | Print STR_EMPTY   |   | REC_ACTIVE = 0            |
+            | ("NONE") & Return |   | PLAY_ACTIVE = 1           |
+            +-------------------+   | DisplayRecPlayStatus      |
+                                    | SI = 0                    |
+                                    +-------------+-------------+
+                                                  |
+                                                  v
+                         +---> +-------------------------------------+
+                         |     | SP_LOOP / PC_LOOP                   |
+                         |     | CALL ReadKeyboardNonBlock           |
+                         |     +------------------+------------------+
+                         |                        |
+                         |                        v
+                         |     +-------------------------------------+
+                         |     | Key == Esc (27), 'x', or 'X' ?      |
+                         |     +--------+-------------------+--------+
+                         |          YES |                   | NO
+                         |              |                   v
+                         |              |     +---------------------------+
+                         |              |     | Load Note, Octave, Dur[SI]|
+                         |              |     | CALL PlayNote             |
+                         |              |     | CALL Delay (40 ms gap)    |
+                         |              |     | INC SI                    |
+                         |              |     +-------------+-------------+
+                         |              |                   |
+                         |              |                   v
+                         |              |     +---------------------------+
+                         |              |     |     SI < Count ?          |
+                         |              |     +------+-------------+------+
+                         |              |        YES |             | NO
+                         |              |            |             |
+                         +--------------+------------+             |
+                                        |                          |
+                                        +<-------------------------+
+                                        |
+                                        v
+                            +-----------------------+
+                            |   SP_STOP / PC_STOP   |
+                            | PLAY_ACTIVE = 0       |
+                            | CALL SpeakerOff       |
+                            | DisplayRecPlayStatus  |
+                            +-----------------------+
+
+
+================================================================================
+5. METRONOME FLOW (INT 1Ah Tick Delta -> Beat Dot Toggle -> 1000 Hz Click)
+================================================================================
+
+  [A] METRONOME TOGGLE & BPM CONTROL
+  -----------------------------------
+    * ToggleMetronome ('n' or METRO btn):
+        XOR MET_ACTIVE, 1
+        If MET_ACTIVE == 1:
+            CALL CalcMetronomeInterval   ; MET_TICK_INT = 1092 / MET_BPM (min 1)
+            INT 1Ah AH=00h               ; Read BIOS tick counter -> DX
+            MET_LAST_TICK = DX
+            MET_BEAT_STATE = 1
+        Else:
+            MET_BEAT_STATE = 0
+        CALL DisplayRecPlayStatus
+
+    * MetronomeBpmUp ('.') / MetronomeBpmDown (','):
+        Adjust MET_BPM by +/- 10 within [60..180]
+        CALL CalcMetronomeInterval -> CALL DisplaySoundAndDur
+
+
+  [B] RUNTIME BEAT CHECK (CheckMetronome, called from MAIN_LOOP)
+  --------------------------------------------------------------
+
+                            +-----------------------+
+                            |    CheckMetronome     |
+                            |  MOV AH, 00h          |
+                            |  INT 1Ah (DX = ticks) |
+                            +-----------+-----------+
+                                        |
+                                        v
+                            +-----------------------+
+                            | AX = DX -             |
+                            |      MET_LAST_TICK    |
+                            +-----------+-----------+
+                                        |
+                                        v
+                            +-----------------------+
+                            | AX >= MET_TICK_INT ?  |
+                            +-----+-----------+-----+
+                               NO |           | YES
+                                  |           v
+                                  | +-----------------------+
+                                  | | MET_LAST_TICK = DX    |
+                                  | | XOR MET_BEAT_STATE, 1 |
+                                  | +-----------+-----------+
+                                  |             |
+                                  |             v
+                                  | +-----------------------+
+                                  | | CALL DrawMetBeatDot   |
+                                  | | (305,42)..(310,47)    |
+                                  | | Yellow if state=1,    |
+                                  | | else Dark Gray        |
+                                  | +-----------+-----------+
+                                  |             |
+                                  |             v
+                                  | +-----------------------+
+                                  | |    SOUND_ON == 1 ?    |
+                                  | +-----+-----------+-----+
+                                  |    NO |           | YES
+                                  |       |           v
+                                  |       | +---------------+
+                                  |       | | AX = 1000 Hz  |
+                                  |       | | CALL SpeakerOn|
+                                  |       | | AX = 25 ms    |
+                                  |       | | CALL Delay    |
+                                  |       | | CALL SpeakerOff
+                                  |       | +-------+-------+
+                                  |       |         |
+                                  +-------+---------+
+                                          |
+                                          v
+                                    [ CM_DONE / RET ]
+
+================================================================================

@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SonicX — Woodcraft Virtual Piano & 8086 Assembly Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="wood-grain-overlay" aria-hidden="true"></div>
+
+  <!-- Top Navigation -->
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a href="#studio" class="brand">
+        <span class="brand-crest">SX</span>
+        <div>
+          <span class="brand-name">SonicX</span>
+          <span class="brand-sub">8086 Assembly &amp; Web Piano</span>
+        </div>
+      </a>
+      <nav class="nav-links">
+        <a href="#studio">Piano Studio</a>
+        <a href="#architecture">COAL Hardware</a>
+        <a href="#code-vault">SonicX.asm</a>
+        <a href="#run-guide">EMU8086 Guide</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero Section -->
+    <section class="hero">
+      <div class="container hero-inner">
+        <div class="hero-copy">
+          <div class="eyebrow">EMU8086 Assembly Project • Woodish Caramel Edition</div>
+          <h1>Handcrafted <em>Wood &amp; Caramel</em> Digital Piano</h1>
+          <p class="hero-desc">
+            Play SonicX directly in your browser with four expressive piano sound modes—from warm
+            <strong>Grand Acoustic</strong> and <strong>Electric Rhodes</strong> to authentic
+            <strong>8086 PC Speaker</strong> square-wave synthesis—paired with the complete
+            <code>SonicX.asm</code> source code.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Piano Studio -->
+    <section id="studio" class="studio-section">
+      <div class="container">
+        <div class="piano-cabinet">
+          <!-- Brass / Caramel Nameplate & Sound Mode Selector -->
+          <div class="cabinet-header">
+            <div class="cabinet-title-wrap">
+              <span class="brass-plate">SONICX DIGITAL PIANO</span>
+              <span class="mode-caption">Active Voice: <strong id="stat-mode-label">Grand Acoustic</strong></span>
+            </div>
+
+            <div class="mode-selector" role="group" aria-label="Piano Sound Modes">
+              <button class="mode-pill active" data-mode="grand" type="button">Grand Acoustic</button>
+              <button class="mode-pill" data-mode="rhodes" type="button">Electric Rhodes</button>
+              <button class="mode-pill" data-mode="pcspeaker" type="button">8086 PC Speaker</button>
+              <button class="mode-pill" data-mode="felt" type="button">Warm Felt</button>
+            </div>
+          </div>
+
+          <!-- Telemetry Readout Strip -->
+          <div class="telemetry-grid">
+            <div class="tele-card">
+              <span class="tele-lbl">OCTAVE</span>
+              <span class="tele-val" id="stat-octave">4</span>
+            </div>
+            <div class="tele-card">
+              <span class="tele-lbl">NOTE</span>
+              <span class="tele-val accent" id="stat-note">--</span>
+            </div>
+            <div class="tele-card">
+              <span class="tele-lbl">FREQUENCY</span>
+              <span class="tele-val" id="stat-freq">0 Hz</span>
+            </div>
+            <div class="tele-card">
+              <span class="tele-lbl">PIT DIVISOR (1193180/f)</span>
+              <span class="tele-val mono" id="stat-pit">----</span>
+            </div>
+            <div class="tele-card">
+              <span class="tele-lbl">DURATION</span>
+              <span class="tele-val" id="stat-dur">200 ms</span>
+            </div>
+            <div class="tele-card">
+              <span class="tele-lbl">METRONOME</span>
+              <div class="tele-met">
+                <span class="met-lamp" id="met-lamp" aria-hidden="true"></span>
+                <span class="tele-val" id="stat-bpm">120 BPM</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Status Badges -->
+          <div class="status-strip">
+            <div class="status-badges">
+              <span class="badge" id="rec-badge">REC: OFF (0/64)</span>
+              <span class="badge" id="play-badge">PLAY: IDLE</span>
+              <span class="badge" id="comp-badge">COMPOSER: OFF</span>
+            </div>
+            <div class="quick-adjusts">
+              <div class="adj-group">
+                <span>Octave</span>
+                <button class="mini-btn" id="btn-oct-down" type="button" title="Octave Down (-)">-</button>
+                <button class="mini-btn" id="btn-oct-up" type="button" title="Octave Up (+)">+</button>
+              </div>
+              <div class="adj-group">
+                <span>Duration</span>
+                <button class="mini-btn" id="btn-dur-down" type="button" title="Shorter ([)">[</button>
+                <button class="mini-btn" id="btn-dur-up" type="button" title="Longer (])">]</button>
+              </div>
+              <button class="mini-btn sound-toggle on" id="btn-sound-toggle" type="button" title="Toggle Sound (M)">
+                Sound: ON
+              </button>
+            </div>
+          </div>
+
+          <!-- 13-Key Grand Piano Keybed -->
+          <div class="keybed-frame">
+            <div class="felt-rail" aria-hidden="true"></div>
+            <div class="piano-keys" id="piano-keys">
+              <!-- White Keys (0,2,4,5,7,9,11,12) -->
+              <button class="key white" data-note="0" type="button">
+                <span class="key-note">C</span>
+                <span class="key-bind">A</span>
+              </button>
+              <button class="key white" data-note="2" type="button">
+                <span class="key-note">D</span>
+                <span class="key-bind">S</span>
+              </button>
+              <button class="key white" data-note="4" type="button">
+                <span class="key-note">E</span>
+                <span class="key-bind">D</span>
+              </button>
+              <button class="key white" data-note="5" type="button">
+                <span class="key-note">F</span>
+                <span class="key-bind">F</span>
+              </button>
+              <button class="key white" data-note="7" type="button">
+                <span class="key-note">G</span>
+                <span class="key-bind">G</span>
+              </button>
+              <button class="key white" data-note="9" type="button">
+                <span class="key-note">A</span>
+                <span class="key-bind">H</span>
+              </button>
+              <button class="key white" data-note="11" type="button">
+                <span class="key-note">B</span>
+                <span class="key-bind">J</span>
+              </button>
+              <button class="key white" data-note="12" type="button">
+                <span class="key-note">C+</span>
+                <span class="key-bind">K</span>
+              </button>
+
+              <!-- Black Keys (1,3,6,8,10) prioritized above white keys -->
+              <button class="key black bk-1" data-note="1" type="button">
+                <span class="key-note">C#</span>
+                <span class="key-bind">W</span>
+              </button>
+              <button class="key black bk-2" data-note="3" type="button">
+                <span class="key-note">D#</span>
+                <span class="key-bind">E</span>
+              </button>
+              <button class="key black bk-3" data-note="6" type="button">
+                <span class="key-note">F#</span>
+                <span class="key-bind">T</span>
+              </button>
+              <button class="key black bk-4" data-note="8" type="button">
+                <span class="key-note">G#</span>
+                <span class="key-bind">Y</span>
+              </button>
+              <button class="key black bk-5" data-note="10" type="button">
+                <span class="key-note">A#</span>
+                <span class="key-bind">U</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Transport & Feature Controls -->
+          <div class="control-deck">
+            <div class="deck-buttons">
+              <button class="ctrl-btn" id="btn-rec" type="button">● Record (R)</button>
+              <button class="ctrl-btn" id="btn-stop" type="button">■ Stop (X)</button>
+              <button class="ctrl-btn primary" id="btn-play" type="button">▶ Play (P)</button>
+              <button class="ctrl-btn" id="btn-comp" type="button">♪ Composer (C)</button>
+              <button class="ctrl-btn" id="btn-metro" type="button">◷ Metronome (N)</button>
+              <button class="ctrl-btn" id="btn-reset" type="button">↺ Reset (V)</button>
+            </div>
+
+            <div class="deck-extras">
+              <div class="preset-group">
+                <span class="extra-lbl">Presets:</span>
+                <button class="preset-btn" data-preset="1" type="button">1. Twinkle Star</button>
+                <button class="preset-btn" data-preset="2" type="button">2. Jingle Bells</button>
+                <button class="preset-btn" data-preset="3" type="button">3. Ode to Joy</button>
+              </div>
+              <div class="bpm-group">
+                <span class="extra-lbl">BPM:</span>
+                <button class="mini-btn" id="btn-bpm-down" type="button">-</button>
+                <input id="bpm-slider" type="range" min="60" max="180" step="10" value="120" aria-label="Metronome BPM" />
+                <button class="mini-btn" id="btn-bpm-up" type="button">+</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Composer Strip -->
+          <div class="composer-strip" id="composer-strip">
+            <div class="composer-head">
+              <div>
+                <strong>Music Composer Sequence</strong>
+                <span class="composer-hint">Toggle Composer Mode (C) and play keys to append notes (max 64).</span>
+              </div>
+              <div class="composer-actions">
+                <button class="mini-btn" id="btn-comp-undo" type="button">Undo (Backspace)</button>
+                <button class="mini-btn" id="btn-comp-clear" type="button">Clear (Z)</button>
+                <button class="mini-btn accent-btn" id="btn-comp-play" type="button">Play Score (Enter)</button>
+              </div>
+            </div>
+            <div class="composer-notes-list" id="composer-notes-list">
+              <span class="empty-score">No notes composed yet. Turn on Composer (C) and press piano keys.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- COAL Hardware Architecture -->
+    <section id="architecture" class="arch-section">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">Computer Organization &amp; Assembly Language</span>
+          <h2>8086 Hardware Architecture Behind SonicX</h2>
+        </div>
+        <div class="arch-grid">
+          <article class="arch-card">
+            <div class="arch-tag">PIT 8253 / 8254</div>
+            <h3>PC Speaker Synthesis</h3>
+            <p>
+              Divides the <code>1,193,180 Hz</code> (<code>001234DCh</code>) PIT base clock by the
+              16-bit note frequency using <code>DX:AX</code> 32-bit division, writes mode
+              <code>0B6h</code> to port <code>43h</code>, divisor bytes to port <code>42h</code>,
+              and gates speaker bits on port <code>61h</code>.
+            </p>
+          </article>
+          <article class="arch-card">
+            <div class="arch-tag">VGA Mode 13h</div>
+            <h3>Direct 0A000h Framebuffer</h3>
+            <p>
+              Enters <code>320×200</code> 256-color graphics via <code>INT 10h</code> and computes
+              pixel offsets with <code>(Y &lt;&lt; 8) + (Y &lt;&lt; 6) + X</code> using 8086
+              shifts, <code>REP STOSB</code>, and <code>LOOP</code>.
+            </p>
+          </article>
+          <article class="arch-card">
+            <div class="arch-tag">INT 16h &amp; INT 33h</div>
+            <h3>Dual Keyboard &amp; Mouse</h3>
+            <p>
+              Polls non-blocking keyboard input (<code>AH=01h</code>) alongside mouse coordinates
+              (<code>INT 33h AX=0003h</code>, scaled with <code>SHR CX, 1</code>) while
+              prioritizing black keys over white keys.
+            </p>
+          </article>
+          <article class="arch-card">
+            <div class="arch-tag">INT 1Ah &amp; INT 15h</div>
+            <h3>Timing &amp; Metronome</h3>
+            <p>
+              Computes metronome beat intervals from the <code>18.2 Hz</code> BIOS tick counter
+              (<code>1092 / BPM</code>) and generates microsecond note durations via
+              <code>INT 15h AH=86h</code> with a <code>NOP</code> loop fallback.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- SonicX.asm Code Vault -->
+    <section id="code-vault" class="code-section">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">Complete EMU8086 Source</span>
+          <h2><code>SonicX.asm</code> — 8086 Assembly Code Vault</h2>
+        </div>
+
+        <div class="code-vault-box">
+          <div class="code-toolbar">
+            <div class="code-filters">
+              <button class="code-filter-btn active" data-section="all" type="button">Full Source</button>
+              <button class="code-filter-btn" data-section="sound" type="button">Sound Engine (PIT)</button>
+              <button class="code-filter-btn" data-section="vga" type="button">VGA Mode 13h</button>
+              <button class="code-filter-btn" data-section="input" type="button">Keyboard &amp; Mouse</button>
+              <button class="code-filter-btn" data-section="features" type="button">Presets &amp; Metronome</button>
+            </div>
+            <div class="code-actions">
+              <button class="mini-btn" id="btn-copy-asm" type="button">Copy Code</button>
+              <button class="mini-btn accent-btn" id="btn-download-asm" type="button">Download SonicX.asm</button>
+            </div>
+          </div>
+
+          <div class="code-scroll">
+            <pre><code id="asm-code-display">Loading SonicX.asm...</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- EMU8086 Run Guide -->
+    <section id="run-guide" class="guide-section">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">Emulator Setup</span>
+          <h2>How to Run <code>SonicX.asm</code> in EMU8086</h2>
+        </div>
+        <div class="guide-steps">
+          <div class="step-card">
+            <span class="step-num">01</span>
+            <h4>Open in EMU8086</h4>
+            <p>Launch <code>emu8086.exe</code>, open <code>SonicX/SonicX.asm</code>, and verify <code>ORG 100h</code> COM format.</p>
+          </div>
+          <div class="step-card">
+            <span class="step-num">02</span>
+            <h4>Assemble &amp; Emulate</h4>
+            <p>Click <strong>Emulate</strong> (or press <code>F5</code>) to assemble the 16-bit 8086 instructions into memory.</p>
+          </div>
+          <div class="step-card">
+            <span class="step-num">03</span>
+            <h4>Click Run</h4>
+            <p>Press <strong>Run</strong> in the emulator window to launch the <code>320×200</code> VGA Mode 13h SonicX piano.</p>
+          </div>
+          <div class="step-card">
+            <span class="step-num">04</span>
+            <h4>Play &amp; Compose</h4>
+            <p>Use keys <code>A–K</code> / <code>W–U</code> or mouse clicks; press <code>1–3</code> for presets and <code>N</code> for the metronome.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>SonicX — Virtual Piano &amp; Music Composer (8086 Assembly + Web Studio)</span>
+      <span>Woodish Brown &amp; Caramel Edition</span>
+    </div>
+  </footer>
+
+  <script src="asm_source.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

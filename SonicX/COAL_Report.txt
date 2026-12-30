@@ -1,0 +1,535 @@
+================================================================================
+         COMPUTER ORGANIZATION AND ASSEMBLY LANGUAGE (COAL)
+                     SEMESTER PROJECT REPORT
+================================================================================
+
+Project Title  : SONICX - Virtual Piano & Music Composer
+Target ISA     : Intel 8086 (16-bit Real Mode, Pure Assembly)
+Assembler/IDE  : EMU8086 (COM Executable Format, ORG 100h)
+Source File    : SonicX.asm (2,068 lines)
+Video Mode     : VGA Mode 13h (320x200 pixels, 256 colors)
+Audio Hardware : PC Speaker via PIT 8253/8254 (Ports 42h, 43h) & PPI (Port 61h)
+Input Devices  : Keyboard (INT 16h) & Mouse (INT 33h)
+
+================================================================================
+TABLE OF CONTENTS
+================================================================================
+1. Abstract & Objectives
+2. System Architecture & COM Memory Model
+3. Hardware Interfaces Used
+4. COAL Concepts Demonstrated (with Source Code Citations)
+5. Module Breakdown
+6. PC Speaker Limitations & Design Decisions
+7. Testing & Verification Notes
+
+================================================================================
+1. ABSTRACT & OBJECTIVES
+================================================================================
+
+1.1 Abstract
+------------
+SONICX is a 16-bit x86 real-mode interactive virtual piano and music composer
+implemented entirely in 8086 assembly language for the EMU8086 environment.
+Designed as a single-segment MS-DOS .COM executable (ORG 100h), the application
+interfaces directly with PC hardware and BIOS/DOS interrupts without relying on
+external libraries or high-level runtime frameworks.
+
+The system renders a full-screen neon-themed graphical user interface in VGA
+Mode 13h (320x200, 256 colors) by writing directly to video memory at segment
+0A000h while overlaying color-coded text via BIOS INT 10h. Sound synthesis is
+achieved by programming the Intel 8253/8254 Programmable Interval Timer (PIT)
+Channel 2 and toggling the Programmable Peripheral Interface (PPI) Port 61h to
+drive the internal PC speaker with accurate square-wave frequencies across three
+octaves (Octaves 3 to 5). User interaction is supported through both non-blocking
+keyboard polling (INT 16h) and an optional mouse driver interface (INT 33h).
+Beyond live note performance, SONICX provides a 64-note real-time recorder and
+playback engine, a step-entry music composer, three built-in preset melodies,
+and an adjustable-BPM audiovisual metronome.
+
+1.2 Objectives
+--------------
+1. To demonstrate low-level 8086 assembly programming principles, including
+   register management, stack operations, macros, modular procedures, and
+   indexed memory addressing.
+2. To implement direct hardware-level graphics rendering in VGA Mode 13h using
+   segment 0A000h and string store instructions (REP STOSB / REP STOSW).
+3. To program the 8253/8254 PIT and Port 61h for frequency-accurate PC speaker
+   tone generation using 32-bit division (DX:AX).
+4. To integrate multiple BIOS and DOS interrupt services (INT 10h, INT 15h,
+   INT 16h, INT 1Ah, INT 21h, INT 33h) within a responsive event-driven main
+   loop.
+5. To engineer a complete, user-friendly multimedia application featuring live
+   visual key highlighting, recording/playback, composition editing, preset
+   melodies, and a timer-synchronized metronome within the 64 KB COM model.
+
+================================================================================
+2. SYSTEM ARCHITECTURE & COM MEMORY MODEL
+================================================================================
+
+2.1 MS-DOS .COM Memory Model (ORG 100h, CS=DS=ES=SS)
+----------------------------------------------------
+SONICX is assembled as an MS-DOS .COM binary using the directive `ORG 100h`
+(line 11). In the .COM memory model, DOS allocates a single 64 KB segment for
+the program and sets all four segment registers—CS (Code Segment), DS (Data
+Segment), ES (Extra Segment), and SS (Stack Segment)—to the same base paragraph
+address. The first 256 bytes (0000h..00FFh) of this segment are reserved for the
+Program Segment Prefix (PSP), and the program's code and data begin at offset
+0100h.
+
+Because `ORG 100h` places the data tables and macro-expanded code immediately at
+the start of the binary, execution begins with `JMP START` (line 13) to bypass
+the data section. At `START` (lines 222–226), the program explicitly aligns DS
+and ES to CS:
+
+    MOV AX, CS
+    MOV DS, AX
+    MOV ES, AX
+
+Whenever graphics procedures write directly to VGA video RAM, ES is temporarily
+reassigned to `VGA_SEG` (`0A000h`) while DS continues to point to the program's
+data segment. Because DS=SS in the COM model, local stack operations (`PUSH`,
+`POP`, `CALL`, `RET`) and data variable accesses share the same 64 KB address
+space without requiring far pointers or segment-override prefixes for normal
+variables.
+
+2.2 High-Level Control Flow Architecture
+----------------------------------------
+The runtime architecture follows a non-blocking, event-driven polling loop:
+
+  [START]
+     |-- Align DS = ES = CS
+     |-- SetGraphicsMode (VGA Mode 13h via INT 10h AX=0013h)
+     |-- InitMouse       (INT 33h AX=0000h, show cursor if present)
+     |-- UpdateScreen    (Full UI draw: backdrop, border, header, status,
+     |                    piano keys, 8-button control panel, footer)
+     v
+  [MAIN_LOOP] <----------------------------------------------------+
+     |-- If MET_ACTIVE == 1  --> CALL CheckMetronome (INT 1Ah)     |
+     |-- If MOUSE_AVAIL == 1 --> CALL HandleMouse (INT 33h)        |
+     |      `-- If AL == 1 (EXIT button clicked) --> EXIT_PROGRAM  |
+     |-- CALL ReadKeyboardNonBlock (INT 16h AH=01h / AH=00h)       |
+     |      `-- If AL == 0 (no key) -------------------------------+
+     |-- CALL ProcessKey                                           |
+     |      `-- If AL == 0FFh (Esc / Q) --> EXIT_PROGRAM           |
+     +-------------------------------------------------------------+
+     v
+  [EXIT_PROGRAM]
+     |-- CALL SpeakerOff (clear bits 0..1 of Port 61h)
+     |-- Hide mouse cursor (INT 33h AX=0002h, if MOUSE_AVAIL == 1)
+     |-- Restore 80x25 text mode (INT 10h AX=0003h)
+     |-- Terminate to DOS (INT 21h AX=4C00h)
+
+2.3 Screen Layout (320x200 Pixels / 40x25 Text Grid)
+----------------------------------------------------
+  Y = 0..200, X = 0..320 (Outer Neon Purple border at 0..319, 0..199;
+                          Inner Neon Cyan border at 2..317, 2..197)
+  +------------------------------------------------------------------+
+  | Y=4..21   HEADER: "SONICX DIGITAL PIANO" (Dark Purple + Cyan)    |
+  +------------------------------------------------------------------+
+  | Y=24..55  STATUS PANEL (Dark Blue + Neon Blue border):           |
+  |   Row 3:  OCT:4     NOTE:C 4          SND:ON                     |
+  |   Row 4:  FREQ: 262Hz  DUR:200ms      BPM:120                    |
+  |   Row 5:  REC:OFF(00)  PLAY:IDLE      MET:OFF  [Beat Dot 305,42] |
+  +------------------------------------------------------------------+
+  | Y=62..131 PIANO KEYBOARD (8 White Keys A..K, 5 Black Keys W..U): |
+  |   White keys: 34x70 px (X = 17, 53, 89, 125, 161, 197, 233, 269) |
+  |   Black keys: 20x43 px (X = 42, 78, 150, 186, 222)               |
+  +------------------------------------------------------------------+
+  | Y=137..173 CONTROL PANEL (8 Buttons in 2x4 Grid):                |
+  |   Row 1 (Y=137..153): [REC]    [STOP]   [PLAY]   [COMP]          |
+  |   Row 2 (Y=157..173): [METRO]  [PRSET]  [RESET]  [EXIT]          |
+  +------------------------------------------------------------------+
+  | Y=175..195 FOOTER: Keyboard shortcut hints (Rows 22-23)          |
+  +------------------------------------------------------------------+
+
+================================================================================
+3. HARDWARE INTERFACES USED
+================================================================================
+
+3.1 VGA Mode 13h (320x200, 256 Colors, Segment 0A000h, INT 10h)
+---------------------------------------------------------------
+- Mode Initialization & Teardown:
+  - `SetGraphicsMode` invokes BIOS `INT 10h` with `AX = 0013h` to switch the
+    display adapter into 320x200 256-color linear framebuffer graphics mode.
+  - `EXIT_PROGRAM` invokes `INT 10h` with `AX = 0003h` to restore standard
+    80x25 16-color text mode before returning to DOS.
+- Direct Video Memory Access (`VGA_SEG EQU 0A000h`):
+  - Mode 13h maps 64,000 consecutive bytes (`320 * 200`) starting at physical
+    address `A0000h` (segment `0A000h`, offset `0000h..F9FFh`), where each byte
+    represents one pixel's 8-bit palette index.
+  - `DrawBackground` clears the entire screen by pointing `ES:DI` to
+    `0A000h:0000h`, setting `CX = 32000` words, `AX = 0000h`, and executing
+    `REP STOSW`.
+  - `DrawRectangle` and `DrawBoxOutline` compute pixel offsets using the formula
+    `Offset = Y * 320 + X`, optimized via bit shifts (`Y * 256 + Y * 64`) in
+    `DrawRectangle` and `CalcRowOffset`, then fill horizontal spans with
+    `REP STOSB` or plot vertical border pixels via `MOV ES:[DI], AL`.
+- BIOS Text Overlay in Graphics Mode:
+  - `SET_CURSOR` macro uses `INT 10h AH=02h` (`BH=00h`, `DH=row`, `DL=col`) on
+    the 40x25 character grid.
+  - `PrintStringColor`, `DrawWhiteKeys`, `DrawBlackKeys`, `DisplayOctave`,
+    `DisplayNote`, and `PrintNumber2/3/4` use `INT 10h AH=0Eh` (Teletype
+    Output) with `BL` specifying the VGA foreground palette color.
+
+3.2 PIT 8253/8254 Channel 2 (Ports 42h, 43h) & PPI Port 61h
+-----------------------------------------------------------
+The IBM PC / EMU8086 sound subsystem uses Channel 2 of the 8253/8254
+Programmable Interval Timer (PIT), clocked at a fixed crystal-derived base
+frequency of 1,193,180 Hz (`001234DCh`).
+- Mode Configuration (`Port 43h` - Mode/Command Register):
+  - `SpeakerOn` writes control byte `0B6h` (`10110110b`) to `Port 43h`:
+    - Bits 7..6 (`10`): Select Counter 2.
+    - Bits 5..4 (`11`): Read/Write LSB first, then MSB (16-bit divisor).
+    - Bits 3..1 (`011`): Mode 3 (Square Wave Generator).
+    - Bit 0 (`0`): Binary counting mode.
+- Frequency Divisor Loading (`Port 42h` - Channel 2 Data Port):
+  - `SpeakerOn` computes `Divisor = 1,193,180 / Frequency` using 32-bit
+    unsigned division (`DX=0012h`, `AX=34DCh`, `DIV BX`).
+  - The 16-bit divisor in `AX` is written sequentially to `Port 42h`: low byte
+    (`AL`) first, followed by high byte (`AH`).
+- Speaker Gate & Enable (`Port 61h` - PPI Port B):
+  - `SpeakerOn` reads `Port 61h`, performs `OR AL, 03h` to set Bit 0 (PIT Channel
+    2 gate enable) and Bit 1 (PC speaker data enable), and writes back to `61h`.
+  - `SpeakerOff` reads `Port 61h`, performs `AND AL, 0FCh` (`11111100b`) to
+    clear Bits 0 and 1 while preserving upper system bits, and writes back.
+
+3.3 Keyboard, Timer, Wait, and Mouse Interrupts
+-----------------------------------------------
+1. Keyboard (`INT 16h AH=01h` and `AH=00h`):
+   - `ReadKeyboardNonBlock` checks the keyboard buffer without blocking using
+     `INT 16h AH=01h`. If `ZF=1` (no key waiting), it zeroes `AX` and returns
+     immediately so the metronome and mouse remain responsive. If `ZF=0`, it
+     consumes the key via `INT 16h AH=00h`, returning ASCII in `AL` and scan
+     code in `AH`.
+2. System Timer (`INT 1Ah AH=00h`):
+   - `ToggleMetronome` and `CheckMetronome` read the BIOS 18.2 Hz tick counter
+     via `INT 1Ah AH=00h`, which returns the 32-bit tick count since midnight in
+     `CX:DX` (low word in `DX`). `CheckMetronome` compares `DX - MET_LAST_TICK`
+     against `MET_TICK_INT` to trigger beats at the configured BPM.
+3. Microsecond Wait (`INT 15h AH=86h`):
+   - `Delay` converts the requested millisecond duration in `AX` into
+     microseconds (`DX:AX = AX * 1000`), moves `CX:DX` into position, and calls
+     `INT 15h AH=86h`. If `CF=1` (BIOS wait unsupported), it executes a nested
+     `LOOP` software delay fallback (`200 * 500` iterations of `NOP`).
+4. Mouse Driver (`INT 33h`):
+   - `InitMouse` calls `INT 33h AX=0000h` to reset/detect the mouse driver
+     (`AX=0FFFFh` indicates presence) and `AX=0001h` to display the cursor.
+   - `ShowMouseCursor` (`AX=0001h`) and `HideMouseCursor` (`AX=0002h`) prevent
+     cursor-drawing artifacts when updating VGA memory in `UpdateScreen`,
+     `HighlightKey`, and `RestoreKey`.
+   - `HandleMouse` polls `INT 33h AX=0003h` (returning button mask in `BX`,
+     virtual X in `CX`, Y in `DX`), debounces clicks with `MOUSE_PREV_BTN`,
+     scales `CX` (`SHR CX, 1` for Mode 13h's 640-to-320 coordinate mapping), and
+     hit-tests black keys, white keys, and the 8 control buttons.
+
+================================================================================
+4. COAL CONCEPTS DEMONSTRATED (WITH SOURCE CODE CITATIONS)
+================================================================================
+
+4.1 16-Bit General-Purpose, Index, and Pointer Registers
+--------------------------------------------------------
+- `AX`, `BX`, `CX`, `DX`: Used for arithmetic, I/O port transfers, BIOS/DOS
+  interrupt arguments, and loop counters across all procedures.
+  - Example: `SpeakerOn` uses `DX:AX` for the dividend, `BX` for frequency,
+    and `AL`/`AH` for `OUT 42h, AL` / `OUT 43h, AL` / `IN AL, 61h`.
+- `SI` and `DI`: Used as array indices, string source pointers, and VGA memory
+  destination offsets.
+  - Example: `PrintStringColor` uses `SI` with `LODSB`; `DrawBackground` and
+    `DrawRectangle` use `ES:DI` with `REP STOSW` and `REP STOSB`; `PlayPreset`
+    uses `SI` for `PRE*_NOTES` and `DI` for `PRE*_DURS`.
+- `BP` and `SP`:
+  - `SP` manages the hardware stack implicitly during `CALL`/`RET` and
+    `PUSH`/`POP` (including `SAVE_REGS`/`RESTORE_REGS`).
+  - `BP` is used in `PrintNumber4`, `PrintNumber3`, and `PrintNumber2` (`MOV BP,
+    BX`) to preserve the foreground color attribute while `BX` is repurposed as
+    the divisor `10` for `DIV BX`.
+
+4.2 32-Bit Arithmetic Using DX:AX
+---------------------------------
+Because 8086 registers are 16-bit, values exceeding 65,535 require register-pair
+(`DX:AX`) arithmetic:
+- 32-bit Division in `SpeakerOn`:
+  The PIT base clock `1,193,180` exceeds 16 bits (`001234DCh`). `SpeakerOn`
+  loads `DX = 0012h` and `AX = 34DCh`, then executes `DIV BX` to produce the
+  16-bit PIT divisor in `AX`.
+- 32-bit Multiplication in `Delay`:
+  To convert milliseconds (`AX`) to microseconds for `INT 15h AH=86h`, `Delay`
+  loads `BX = 1000` and executes `MUL BX`, yielding the 32-bit microsecond
+  product in `DX:AX`, which is transferred to `CX:DX`.
+
+4.3 Arrays & Indexed Addressing
+-------------------------------
+`SonicX.asm` defines byte (`DB`) and word (`DW`) arrays and accesses them via
+base-indexed addressing (`ARRAY[BX]` or `ARRAY[SI]`) and register-indirect
+addressing (`[SI]`, `[DI]`):
+- Byte Arrays: `NOTE_NAMES`, `WHITE_NOTE_IDX`, `WHITE_KEY_COLS`,
+  `WHITE_KEY_CHARS`, `BLACK_NOTE_IDX`, `BLACK_KEY_COLS`, `BLACK_KEY_CHARS`,
+  `PIANO_ASCII`, `REC_NOTES`, `REC_OCTAVES`, `COMP_NOTES`, `COMP_OCTAVES`,
+  `PRE1_NOTES`, `PRE2_NOTES`, `PRE3_NOTES`.
+- Word Arrays: `FREQ_TABLE` (39 words across 3 octaves), `WHITE_KEY_X`,
+  `BLACK_KEY_X`, `BTN_X1`, `BTN_Y1`, `BTN_X2`, `BTN_Y2`, `REC_DURS`,
+  `COMP_DURS`, `PRE1_DURS`, `PRE2_DURS`, `PRE3_DURS`.
+- Example: `CalculateFrequency` multiplies the octave offset by 13, adds the
+  note index, shifts left by 1 (`SHL AX, 1`) to convert the element index into
+  a word byte-offset, and reads `FREQ_TABLE[BX]`. Similarly, `RecordAddNote`
+  writes `REC_NOTES[BX]`, `REC_OCTAVES[BX]`, and `REC_DURS[SI]` (where `SI = BX
+  * 2`).
+
+4.4 Procedures & Stack Usage (PUSH, POP, CALL, RET)
+---------------------------------------------------
+Every major subsystem is encapsulated in `PROC ... ENDP` blocks invoked via
+`CALL` and exited via `RET`. Procedures preserve caller state using `PUSH`/`POP`
+directly (e.g., `SpeakerOff`, `CalculateFrequency`, `IsBlackNote`,
+`CalcRowOffset`, `CalcMetronomeInterval`) or via the `SAVE_REGS`/`RESTORE_REGS`
+macros (e.g., `DrawRectangle`, `HighlightKey`, `SpeakerOn`, `Delay`, `PlayNote`,
+`CheckMetronome`).
+
+4.5 Macros
+----------
+Four assembler macros reduce code duplication and improve readability:
+- `SAVE_REGS` (lines 20–27): Pushes `AX, BX, CX, DX, SI, DI` onto the stack.
+- `RESTORE_REGS` (lines 30–37): Pops `DI, SI, DX, CX, BX, AX` in reverse LIFO
+  order.
+- `SET_CURSOR row, col` (lines 40–52): Preserves `AX, BX, DX`, calls `INT 10h
+  AH=02h` to position the text cursor, and restores the registers.
+- `PRINT_COLOR_STR str_addr, color` (lines 55–63): Preserves `SI, AX`, loads
+  `SI = OFFSET str_addr` and `BL = color`, and calls `PrintStringColor`.
+
+4.6 Conditional & Unconditional Jumps
+-------------------------------------
+- Unconditional Jumps (`JMP`): Used for program entry (`JMP START`), loop
+  continuation (`JMP MAIN_LOOP`, `JMP PSC_LOOP`, `JMP PP_LOOP`), and
+  short-branch dispatch tables in `ProcessKey` and `HandleButtonClick` (where
+  conditional `JE` targets would exceed the 8086 +/-128-byte short-jump limit,
+  so `JNE` skips a `JMP` to the handler).
+- Conditional Jumps:
+  - Equality/Zero: `JE`, `JNE`, `JZ`, `JNZ` (e.g., `CMP AL, '$' / JE PSC_DONE`,
+    `TEST BX, 0001h / JNZ HM_PRESSED`, `INT 16h / JZ RKNB_NONE`).
+  - Signed Ordering: `JL`, `JG`, `JGE`, `JLE` (e.g., `OctaveUp` `JGE OU_DONE`,
+    `OctaveDown` `JLE OD_DONE`, `HandleMouse` hit-testing, `CheckMetronome`
+    `JL CM_DONE`).
+  - Carry Flag: `JC`, `JNC` (e.g., `HighlightKey` and `RestoreKey` branch on
+    `CF` returned by `IsBlackNote`; `Delay` checks `JNC DLY_DONE` after
+    `INT 15h AH=86h`).
+
+4.7 LOOP Instruction
+--------------------
+`LOOP` decrements `CX` and branches if `CX != 0`:
+- `DrawRectangle` (`RECT_ROW_LOOP`) and `DrawBoxOutline` (`BOX_VERT_LOOP`)
+  iterate over rectangle height rows.
+- `IsBlackNote` (`IBN_CHK_B`, `IBN_CHK_W`) scans the 5 black-key and 8
+  white-key note indices.
+- `PrintNumber4` (`PN4_DIV`, `PN4_PRT`) and `PrintNumber3` (`PN3_DIV`,
+  `PN3_PRT`) extract and print decimal digits.
+- `Delay` (`DLY_OUTER`, `DLY_INNER`) implements the nested software wait
+  fallback.
+
+4.8 Bitwise Logic (AND, OR, XOR)
+--------------------------------
+- `OR`: `SpeakerOn` executes `OR AL, 03h` to enable PIT gate and speaker bits
+  on Port `61h`.
+- `AND`: `SpeakerOff` executes `AND AL, 0FCh` to clear bits 0 and 1 on Port
+  `61h`.
+- `XOR`:
+  - Fast register zeroing: `XOR AX, AX`, `XOR BX, BX`, `XOR DX, DX`,
+    `XOR SI, SI`, `XOR DI, DI`.
+  - 1-bit state toggling: `ToggleSound` (`XOR SOUND_ON, 1`), `ToggleComposer`
+    (`XOR COMP_MODE, 1`), `ToggleMetronome` (`XOR MET_ACTIVE, 1`), and
+    `CheckMetronome` (`XOR MET_BEAT_STATE, 1`).
+
+4.9 Shift Instructions (SHL, SHR)
+---------------------------------
+- `SHL`:
+  - Fast multiplication by 320 (`256 + 64`) in `DrawRectangle` and
+    `CalcRowOffset`: `SHL AX, 8` (`CL=8`) and `SHL BX, 6` (`CL=6`), avoiding
+    slower `MUL` instructions per scanline.
+  - Word-array indexing (`index * 2`): `SHL BX, 1`, `SHL SI, 1`, `SHL AX, 1`
+    in `DrawWhiteKeys`, `DrawBlackKeys`, `HighlightKey`, `RestoreKey`,
+    `DrawControlPanel`, `CalculateFrequency`, `HandleMouse`, `RecordAddNote`,
+    `StartPlayback`, `ComposerAddNote`, and `PlayComposition`.
+- `SHR`:
+  - `HandleMouse` executes `SHR CX, 1` to divide the mouse driver's virtual
+    640-pixel horizontal coordinate by 2 to match Mode 13h's 320-pixel width.
+
+4.10 Multiplication & Division (MUL, DIV)
+-----------------------------------------
+- `MUL`:
+  - `DisplayNote`: `MUL BL` (`BL = 3`) computes the 3-byte offset into
+    `NOTE_NAMES`.
+  - `CalculateFrequency`: `MUL CL` (`CL = 13`) computes the octave offset in
+    `FREQ_TABLE`.
+  - `Delay`: `MUL BX` (`BX = 1000`) computes 32-bit microseconds in `DX:AX`.
+- `DIV`:
+  - `SpeakerOn`: `DIV BX` divides `1,193,180` (`DX:AX`) by frequency (`BX`).
+  - `CalcMetronomeInterval`: `DIV BX` divides `1092` by `MET_BPM`.
+  - `PrintNumber4`, `PrintNumber3`, `PrintNumber2`: `DIV BX` (`BX = 10`)
+    extracts base-10 digits via remainder in `DX`.
+
+4.11 CPU Flags
+--------------
+- Carry Flag (`CF`): Explicitly set/cleared with `STC` and `CLC` in
+  `IsBlackNote` to return black-key (`CF=1`) vs. white-key (`CF=0`) status to
+  `HighlightKey` and `RestoreKey`; also inspected via `JNC` after `INT 15h`.
+- Zero Flag (`ZF`): Updated by `CMP`, `TEST`, `XOR`, and `INT 16h AH=01h`, and
+  tested via `JE`/`JNE`/`JZ`/`JNZ`.
+- Sign & Overflow Flags (`SF`, `OF`): Evaluated by signed conditional branches
+  (`JL`, `JGE`, `JG`, `JLE`) in range checks and loop bounds.
+
+================================================================================
+5. MODULE BREAKDOWN
+================================================================================
+
+5.1 Graphics Module (Lines 279–1076)
+------------------------------------
+- `SetGraphicsMode`, `UpdateScreen`, `DrawBackground`, `DrawBorder`,
+  `DrawHeader`, `DrawFooter`: Manage VGA Mode 13h initialization and static UI
+  chrome.
+- `DrawRectangle`, `DrawBoxOutline`, `CalcRowOffset`: Core framebuffer
+  primitives writing directly to `0A000h`.
+- `DrawPiano`, `DrawWhiteKeys`, `DrawBlackKeys`, `HighlightKey`, `RestoreKey`,
+  `IsBlackNote`: Render the 13-key octave (8 white keys, 5 black keys) and
+  dynamically highlight/restore active keys (yellow/neon purple) while keeping
+  black keys layered over white keys.
+- `DrawControlPanel`: Draws the 8 clickable UI buttons (`REC`, `STOP`, `PLAY`,
+  `COMP`, `METRO`, `PRSET`, `RESET`, `EXIT`).
+- `DisplayStatus`, `DisplayOctave`, `DisplayNote`, `DisplaySoundAndDur`,
+  `DisplayRecPlayStatus`, `DrawMetBeatDot`: Render live telemetry (`OCT`,
+  `NOTE`, `FREQ`, `SND`, `DUR`, `BPM`, `REC`/`COMP` count, `PLAY`, `MET`, and
+  the visual beat indicator dot).
+- `PrintStringColor`, `PrintNumber4`, `PrintNumber3`, `PrintNumber2`: Formatted
+  colored text and decimal number output via `INT 10h AH=0Eh`.
+
+5.2 Sound Engine Module (Lines 1082–1200)
+-----------------------------------------
+- `CalculateFrequency`: Maps `(note 0..12, octave 3..5)` to `FREQ_TABLE` (131 Hz
+  for C3 up to 1047 Hz for C6).
+- `SpeakerOn` / `SpeakerOff`: Programs PIT Channel 2 (`43h`/`42h`) and PPI
+  Port `61h` with a `< 20 Hz` guard against divide-by-zero or sub-audible
+  overflow.
+- `Delay`: Millisecond wait using `INT 15h AH=86h` with `LOOP` fallback.
+- `PlayNote`: Coordinates status display (`DisplayNote`), key highlighting
+  (`HighlightKey`), gated sound output (`SpeakerOn`, `Delay`, `SpeakerOff`),
+  and key restoration (`RestoreKey`).
+
+5.3 Input Handling Module (Lines 1206–1679)
+-------------------------------------------
+- `ReadKeyboardNonBlock`: Non-blocking `INT 16h` poller.
+- `ProcessKey`: Normalizes `A..Z` to lowercase, dispatches 13 piano keys
+  (`A, W, S, E, D, F, T, G, Y, H, U, J, K`) to `HandleNoteTrigger`, and maps
+  all control shortcuts:
+  - `+` / `=` : Octave Up (`OctaveUp`)
+  - `-` / `_` : Octave Down (`OctaveDown`)
+  - `]` / `[` : Duration +50 ms / -50 ms (`DurationUp` / `DurationDown`)
+  - `M`       : Toggle Sound ON/OFF (`ToggleSound`)
+  - `R`       : Start Recording (`StartRecording`)
+  - `P`       : Start Playback (`StartPlayback`)
+  - `X`       : Stop All (`StopAll`)
+  - `C`       : Toggle Composer Mode (`ToggleComposer`)
+  - `N`       : Toggle Metronome (`ToggleMetronome`)
+  - `.` / `,` : Metronome BPM +10 / -10 (`MetronomeBpmUp` / `MetronomeBpmDown`)
+  - `1`/`2`/`3`: Play Preset 1, 2, or 3 (`PlayPreset`)
+  - `V`       : Reset All (`ResetAll`)
+  - `Backspace`: Remove last note in Composer Mode (`ComposerRemoveLast`)
+  - `Enter`   : Play composition in Composer Mode (`PlayComposition`)
+  - `Z`       : Clear composition in Composer Mode (`ComposerClear`)
+  - `Esc`/`Q` : Exit Program
+- `InitMouse`, `ShowMouseCursor`, `HideMouseCursor`, `HandleMouse`,
+  `HandleButtonClick`: Full `INT 33h` mouse support with click debouncing,
+  black-key-first Z-order hit testing, white-key hit testing, and 8-button
+  dispatch (cycling `PRESET_SEL` 1 -> 2 -> 3 on `PRSET` button click).
+
+5.4 Recording & Playback Module (Lines 1729–1820)
+-------------------------------------------------
+- `StartRecording`: Exits Composer Mode, enables `REC_ACTIVE`, resets
+  `REC_COUNT`, and updates the status bar.
+- `RecordAddNote`: Appends `(note, octave, duration)` into parallel arrays
+  `REC_NOTES`, `REC_OCTAVES`, and `REC_DURS` up to `MAX_NOTES` (64).
+- `StopAll`: Clears `REC_ACTIVE`, `PLAY_ACTIVE`, `MET_ACTIVE`, silences the
+  speaker, and refreshes status.
+- `StartPlayback`: Plays back recorded notes (or delegates to `PlayComposition`
+  when `COMP_MODE == 1`) with a 40 ms inter-note gap and non-blocking `X`/`Esc`
+  abort support.
+
+5.5 Composer Module (Lines 1824–1905)
+-------------------------------------
+- `ToggleComposer`: Disables active recording and toggles `COMP_MODE`.
+- `ComposerAddNote`, `ComposerRemoveLast`, `ComposerClear`, `PlayComposition`:
+  Manages a separate 64-note composition buffer (`COMP_NOTES`, `COMP_OCTAVES`,
+  `COMP_DURS`) with step-by-step editing (`Backspace` undo, `Z` clear, `Enter`
+  play).
+
+5.6 Presets Module (Lines 1909–1960)
+------------------------------------
+- `PlayPreset`: Plays one of three `0FFh`-terminated preset melodies relative
+  to `CUR_OCTAVE`:
+  1. Twinkle Twinkle Little Star (`PRE1_NOTES` / `PRE1_DURS`)
+  2. Jingle Bells Chorus (`PRE2_NOTES` / `PRE2_DURS`)
+  3. Ode to Joy (`PRE3_NOTES` / `PRE3_DURS`)
+  Includes a 35 ms inter-note articulation gap and `X`/`Esc` early stop.
+
+5.7 Metronome & Reset Modules (Lines 1964–2066)
+-----------------------------------------------
+- `ToggleMetronome`, `MetronomeBpmUp`, `MetronomeBpmDown` (60–180 BPM in steps
+  of 10), `CalcMetronomeInterval` (`1092 / MET_BPM`), `CheckMetronome`:
+  Maintains beat timing via `INT 1Ah`, toggles the visual beat dot
+  (`DrawMetBeatDot`), and emits a 1000 Hz, 25 ms click when `SOUND_ON == 1`.
+- `ResetAll`: Restores default state (`CUR_OCTAVE=4`, `CUR_DUR=200`,
+  `SOUND_ON=1`, `MET_BPM=120`, buffers cleared) and redraws the entire UI.
+
+================================================================================
+6. PC SPEAKER LIMITATIONS & DESIGN DECISIONS
+================================================================================
+
+1. Monophonic Square-Wave Output:
+   The PC speaker is driven by a single 1-bit digital line from PIT Channel 2
+   and Port 61h. It cannot produce chords (polyphony), timbres, or volume
+   envelopes. SONICX mitigates this by adding short inter-note gaps (35–40 ms)
+   during playback and presets so repeated notes are cleanly articulated.
+2. Blocking Note Duration (`Delay`):
+   Because `PlayNote` calls `Delay` synchronously while holding the note gate
+   open, keyboard/mouse input is not processed mid-note (though playback loops
+   poll `ReadKeyboardNonBlock` between notes for `X`/`Esc` cancellation).
+   Default note duration is kept at 200 ms (adjustable 50–600 ms) to keep live
+   playing responsive.
+3. 18.2 Hz BIOS Timer Granularity:
+   `INT 1Ah` increments at ~18.2065 ticks/second (~54.9 ms per tick). Computing
+   `MET_TICK_INT = 1092 / MET_BPM` provides integer tick intervals for 60–180
+   BPM without reprogramming PIT Channel 0 (which would disrupt system time).
+4. VGA Mode 13h Text Grid vs. Custom Font Blitting:
+   Using BIOS `INT 10h AH=02h`/`0Eh` on Mode 13h's built-in 40x25 character
+   overlay avoids storing a 2 KB bitmap font table inside the `.COM` segment,
+   preserving memory for UI strings and melody buffers while keeping `0A000h`
+   free for fast rectangle/key rendering.
+5. COM 64 KB Segment & Short-Jump Range Management:
+   Because 8086 conditional jumps (`JE`, `JNE`) are limited to a signed 8-bit
+   displacement (-128 to +127 bytes), large dispatch tables in `ProcessKey` and
+   `HandleButtonClick` use the `JNE skip / JMP target` trampoline pattern to
+   prevent assembler branch-out-of-range errors.
+6. Buffer & Octave Bounds:
+   `MAX_NOTES` is set to 64 and `CUR_OCTAVE` is bounded to `3..5` (`MIN_OCTAVE`
+   to `MAX_OCTAVE`), ensuring all frequencies remain comfortably audible on the
+   PC speaker (131–1047 Hz) and all buffers fit cleanly in the COM segment.
+
+================================================================================
+7. TESTING & VERIFICATION NOTES
+================================================================================
+
+1. Static 8086 Syntax & Label Validation:
+   Static inspection and validation of `SonicX.asm` (2,068 lines) confirmed
+   valid 8086 instruction mnemonics, consistent `PROC`/`ENDP` and `MACRO`/`ENDM`
+   pairing, properly balanced stack operations (`SAVE_REGS`/`RESTORE_REGS` and
+   individual `PUSH`/`POP` pairs), valid `ORG 100h` COM segment initialization,
+   and resolved jump/call labels across all modules.
+2. Live Execution, Audio, and Mouse Requirements:
+   Because `SonicX.asm` directly accesses real-mode hardware ports (`42h`,
+   `43h`, `61h`), linear VGA memory (`0A000h`), and BIOS/DOS interrupts
+   (`INT 10h`, `INT 15h`, `INT 16h`, `INT 1Ah`, `INT 21h`, `INT 33h`), live
+   runtime verification—including visual rendering in Mode 13h, PC speaker
+   audio output, `INT 15h` / `INT 1Ah` timing behavior, and `INT 33h` mouse
+   interaction—requires assembling and running `SonicX.asm` inside EMU8086
+   (or an equivalent 8086 real-mode DOS emulator with PC speaker and mouse
+   driver support).
+
+================================================================================
+END OF REPORT
+================================================================================
